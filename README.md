@@ -2,283 +2,153 @@
 
 **Long Videos. Endless Shorts. Fully Automated.**
 
-A complete YouTube Shorts automation platform. Import a YouTube video URL or upload your own MP4, and the system automatically splits it into consecutive 90-second vertical (9:16) Shorts, generates titles/descriptions/hashtags, and uploads them to your authorized YouTube channel via the YouTube Data API v3.
+A production-ready YouTube Shorts automation platform. Paste a YouTube URL or upload a long video, and TOBI SHORTS STUDIO downloads/ingests it, transcribes word-level timestamps with Whisper, identifies the strongest hooks (or splits consecutively), renders 9:16 vertical `1080x1920` clips with burned-in animated captions, generates AI titles/descriptions/tags, lets you trim and edit inline, and automatically uploads or schedules Shorts to your YouTube channel via Google OAuth 2.0 & YouTube Data API v3.
 
 ---
 
-## Screenshots / Design
+## Architecture
 
-Premium dark gaming-inspired interface:
-- Background: `#09090B`
-- Cards: `#18181B`
-- Primary: `#EF4444` (red)
-- Secondary: `#A1A1AA`
-- Text: `#FFFFFF`
-
-Responsive desktop + mobile dashboard with smooth animations, video thumbnails, progress indicators, and Short cards.
-
----
-
-## Project Structure
-
-```
-tobi-shorts-studio/
-├── README.md
-├── backend/
-│   ├── .env.example            # Copy to .env and fill in your values
-│   ├── requirements.txt        # Python dependencies
-│   └── app/
-│       ├── main.py             # FastAPI app + background job processor
-│       ├── core/
-│       │   ├── config.py       # Pydantic settings (env vars)
-│       │   └── security.py     # bcrypt, JWT, Fernet token encryption
-│       ├── database/
-│       │   ├── session.py      # SQLAlchemy engine/session
-│       │   └── models.py       # ORM models (User, YouTubeAccount, SourceVideo, Short, UploadHistory, ProcessingJob, AppSetting)
-│       ├── routes/
-│       │   ├── auth.py         # Register / login / me
-│       │   ├── videos.py       # YouTube URL import + MP4 upload
-│       │   ├── shorts.py       # Shorts CRUD, preview, download
-│       │   ├── upload.py       # YouTube OAuth connect/callback + upload
-│       │   ├── settings.py     # App settings
-│       │   └── jobs.py         # Processing job status
-│       └── services/
-│           ├── downloader.py   # yt-dlp YouTube downloader
-│           ├── video_processor.py   # FFmpeg splitter (9:16 vertical, blurred bg)
-│           ├── metadata_generator.py # Titles/descriptions/hashtags
-│           └── youtube_uploader.py   # Google OAuth + YouTube Data API v3 upload
-│       └── storage/            # Created at runtime (uploads, clips, thumbnails)
-└── frontend/
-    ├── package.json
-    ├── vite.config.ts          # Vite dev server + /api proxy to :8000
-    ├── tailwind.config.js
-    ├── index.html
-    ├── tsconfig.json
-    └── src/
-        ├── main.tsx
-        ├── index.css
-        ├── lib/
-        │   ├── api.ts          # Axios client + all endpoint functions
-        │   └── utils.ts        # formatDuration, formatFileSize, helpers
-        ├── hooks/
-        │   └── useToast.ts
-        ├── components/
-        │   ├── Navbar.tsx
-        │   ├── Layout.tsx
-        │   ├── StatsCards.tsx
-        │   ├── ShortCard.tsx
-        │   └── Toast.tsx
-        └── pages/
-            ├── LoginPage.tsx
-            ├── RegisterPage.tsx
-            ├── DashboardPage.tsx
-            ├── ImportPage.tsx
-            ├── ShortsPage.tsx
-            └── SettingsPage.tsx
+```mermaid
+flowchart LR
+    U[Browser / React + Vite + TanStack Query] -->|/api & /storage| API[FastAPI API Server]
+    API --> DB[(SQLite / PostgreSQL)]
+    API --> ST[(Storage: Local Disk or S3)]
+    API --> Q[Asyncio Worker / Celery + Redis]
+    Q --> DL[yt-dlp Downloader]
+    Q --> WH[Whisper Transcriber]
+    Q --> LLM[LLM Client: OpenAI / Anthropic]
+    Q --> FF[FFmpeg 9:16 + ASS Captions + OpenCV]
+    Q --> YT[YouTube Data API v3 + OAuth 2.0]
+    Q --> CL[Disk Cleanup Scheduler]
+    API --> YT
 ```
 
 ---
 
-## Prerequisites
+## Tech Stack
 
-- **Node.js** 18+ and npm
-- **Python** 3.9+ (tested on 3.14)
-- **FFmpeg** 6.0+ with `ffprobe` on your PATH
-
-### Install FFmpeg (Windows)
-
-```powershell
-winget install Gyan.FFmpeg
-```
-
-Restart your terminal after installing so `ffmpeg` and `ffprobe` are on `PATH`. Verify:
-
-```powershell
-ffmpeg -version
-ffprobe -version
-```
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, TanStack Query, Lucide Icons, Vitest + Testing Library, ESLint
+- **Backend:** Python 3.11+, FastAPI, SQLAlchemy 2.0, Alembic, Pydantic v2, Structured JSON Logging (with token redaction)
+- **Workers & Queue:** Asyncio background loops (dev) + Celery + Redis (Docker/production)
+- **Video & AI:** FFmpeg, `ffprobe`, `yt-dlp`, `faster-whisper`, OpenCV face tracking, configurable OpenAI/Anthropic LLM client
+- **YouTube Integration:** Google OAuth 2.0 (Fernet AES-256 encrypted tokens, auto-refresh), YouTube Data API v3 resumable uploads, daily 6 PM queue & custom scheduling
+- **DevOps:** Docker, Docker Compose (`api`, `worker`, `redis`, `frontend`), GitHub Actions CI (`ruff`, `mypy`, `eslint`, `tsc`, `pytest --cov>=80%`, `vitest`)
 
 ---
 
-## Backend Setup
+## Quick Start (Local Development)
 
-1. Create and activate a virtual environment (recommended):
+### Prerequisites
+- **Node.js** 20+ and npm
+- **Python** 3.11+
+- **FFmpeg** 6.0+ (`ffmpeg` and `ffprobe` on `PATH`)
 
+### 1. Backend Setup
 ```powershell
 cd backend
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-2. Install dependencies:
-
-```powershell
 py -m pip install -r requirements.txt
-```
-
-3. Copy `.env.example` to `.env` and fill in your values:
-
-```powershell
 copy .env.example .env
+# Edit .env and configure SECRET_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, LLM_API_KEY
 ```
 
-Then edit `.env` and set at minimum:
-- `SECRET_KEY` — a strong random string
-- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` — from Google Cloud Console (see below)
-
-### Google Cloud OAuth Setup
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/).
-2. Create a new project (or select an existing one).
-3. Enable the **YouTube Data API v3** for your project.
-4. Go to **APIs & Services → Credentials** → **Create Credentials → OAuth client ID**.
-   - Application type: **Web application**
-   - Authorized redirect URIs:
-     - `http://localhost:8000/api/upload/youtube/callback`
-     - `http://localhost:8000/api/auth/youtube/callback`
-5. You can copy the **Client ID** and **Client Secret** either:
-   - Directly into the **Settings page** in the TOBI SHORTS STUDIO web app (saved securely in database).
-   - Or into `backend/.env`:
-     - `GOOGLE_CLIENT_ID=...`
-     - `GOOGLE_CLIENT_SECRET=...`
-6. Configure the OAuth consent screen (Internal or External with your email as a test user) and add scopes:
-   - `.../auth/youtube.upload`
-   - `.../auth/youtube.readonly`
-7. In TOBI SHORTS STUDIO, go to **Settings** and click **Connect YouTube Channel**.
-
-> **Security:** OAuth access/refresh tokens are encrypted at rest (AES-256 Fernet, keyed from `SECRET_KEY`) in SQLite. Google passwords are never stored. State tokens are cryptographically signed JWTs with expiration.
-
----
-
-## Running the Application
-
-### Backend (terminal 1)
-
+Run database migrations (optional, tables also auto-initialize on startup):
 ```powershell
-cd backend
+alembic upgrade head
+```
+
+Start the FastAPI API server:
+```powershell
 py -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-The API is at `http://localhost:8000`. Health check: `http://localhost:8000/health`.
-
-A default demo account is created automatically:
-- Email: `demo@tobishorts.studio`
-- Password: `demo1234`
-
-### Frontend (terminal 2)
-
+### 2. Frontend Setup
 ```powershell
 cd frontend
-npm install        # first time only
-npm run dev        # starts Vite on http://localhost:5173
+npm install
+npm run dev
 ```
 
-Open `http://localhost:5173`, sign in with the demo account (or register), and start importing videos.
+Open `http://localhost:5173`. Default seeded demo credentials:
+- **Email:** `demo@tobishorts.studio`
+- **Password:** `demo1234`
 
 ---
 
-## How It Works
+## Docker Compose (Production Stack)
 
-### 1. Import
-- **YouTube URL:** pasted link is validated and downloaded with `yt-dlp` (best MP4). You are responsible for owning/being authorized to process the video.
-- **MP4 upload:** drag-and-drop or browse, validated for format and size (default max 2 GB), stored under `storage/uploads/`.
+```bash
+cp backend/.env.example backend/.env
+# Fill in SECRET_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, LLM_API_KEY
+docker compose up --build
+```
 
-### 2. Processing (background job)
-A background job (asyncio) splits the source video into consecutive 90-second segments using FFmpeg:
-- The **final remainder segment is never skipped**.
-- Original order is preserved.
-- Output: vertical `1080x1920` MP4 (H.264 + AAC).
-- **Aspect-fit with a blurred background** — no gameplay content is cropped by default.
-- Original audio is preserved.
-- A thumbnail is generated for each clip.
-
-### 3. Metadata
-Each clip gets an auto-generated title, description, and hashtags (editable before upload).
-
-### 4. Upload
-Connect your YouTube channel via Google OAuth 2.0. Then upload generated Shorts through the YouTube Data API v3 with:
-- Title, description, hashtags
-- Privacy status (Private / Unlisted / Public)
-- Resumable chunked upload with retry on quota/network errors
-- Duplicate upload prevention (stored YouTube video IDs)
-
-### 5. Dashboard
-Total videos processed, Shorts generated, uploaded, failed, queue status, and recent activity.
+Services launched:
+- `frontend` (`http://localhost:5173`): Nginx serving production Vite bundle and proxying `/api` + `/storage` to `api`
+- `api` (`http://localhost:8000`): FastAPI server with `/health` check
+- `worker`: Celery worker + Beat scheduler running video jobs, scheduled YouTube uploads, daily 6 PM queue, and disk cleanup
+- `redis`: Message broker & schedule backend
 
 ---
 
-## Database
+## API Reference
 
-SQLite file `tobi_shorts_studio.db` (backend root). Tables:
-- `users`
-- `youtube_accounts` (encrypted OAuth tokens)
-- `source_videos`
-- `shorts`
-- `upload_history`
-- `processing_jobs`
-- `app_settings`
+### Authentication (`/api/auth`)
+- `POST /api/auth/register` — Register user (`email`, `password`, `name?`)
+- `POST /api/auth/login` — OAuth2 password login (`access_token`, `refresh_token`)
+- `POST /api/auth/refresh` — Rotate refresh & access tokens
+- `POST /api/auth/logout` — Revoke refresh token
+- `GET /api/auth/me` — Current user profile
 
-Tables are created automatically on startup via SQLAlchemy `create_all`.
+### Projects & Processing (`/api/projects`, `/api/jobs`)
+- `POST /api/projects` — Create project from YouTube `url` or uploaded `file`, with `mode` (`fixed` | `smart`), `clip_duration_seconds`, and `auto_generate`
+- `GET /api/projects` — List user projects
+- `GET /api/projects/{id}` — Get project details & latest job status
+- `POST /api/projects/{id}/process` — Queue background transcription + FFmpeg job
+- `GET /api/projects/{id}/clips` — List clips in a project
+- `DELETE /api/projects/{id}` — Delete project and media files
+- `GET /api/jobs` — List user jobs
+- `GET /api/jobs/{id}` — Poll job progress (`0–100`) and status
 
----
+### Clips & Export (`/api/clips`)
+- `GET /api/clips` — List all clips (optional `?project_id=`)
+- `GET /api/clips/{id}` — Get clip metadata & AI title options
+- `PATCH /api/clips/{id}` — Update `title`, `description`, `tags`, `start_time`, `end_time`, `thumbnail_frame_seconds`
+- `POST /api/clips/{id}/regenerate` — Regenerate AI `titles`, `description`, `tags`, or `thumbnail_frame`
+- `GET /api/clips/{id}/file` / `/thumbnail` / `/download` — Stream MP4, thumbnail, or attachment download
+- `POST /api/clips/download-zip` — Download selected `clip_ids` as a ZIP archive
+- `DELETE /api/clips/{id}` — Delete clip and files
 
-## Configuration (`.env`)
+### YouTube & Scheduling (`/api/youtube`)
+- `GET /api/youtube/connect` — Generate Google OAuth 2.0 authorization URL (`youtube.upload`, `youtube.readonly`)
+- `GET /api/youtube/callback` & `/api/auth/youtube/callback` — Exchange code, store Fernet-encrypted tokens
+- `GET /api/youtube/channel` — Connected channel metadata & subscriber count (auto-refreshes token if expired)
+- `POST /api/youtube/disconnect` — Disconnect channel
+- `POST /api/youtube/upload` — Resumable immediate or `scheduled_at` upload for `clip_ids`
+- `POST /api/youtube/upload/retry` — Retry failed uploads
+- `GET /api/youtube/uploads` / `DELETE /api/youtube/uploads/{id}` — Track upload history or cancel scheduled slot
+- `GET /api/youtube/daily-queue` / `POST /api/youtube/daily-queue` — Configure daily auto-post queue (e.g. 6:00 PM UTC)
 
-| Key | Default | Description |
-|---|---|---|
-| `SECRET_KEY` | (required) | App secret for JWT + token encryption |
-| `FRONTEND_URL` | `http://localhost:5173` | CORS origin |
-| `DATABASE_URL` | `sqlite:///./tobi_shorts_studio.db` | SQLite path |
-| `MAX_UPLOAD_SIZE_MB` | `2000` | Max upload size |
-| `ALLOWED_EXTENSIONS` | `mp4,mov,mkv,avi,webm` | Allowed video formats |
-| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | FFmpeg binaries |
-| `DEFAULT_CLIP_DURATION_SECONDS` | `90` | Clip length |
-| `OUTPUT_WIDTH` / `OUTPUT_HEIGHT` | `1080` / `1920` | Vertical 9:16 |
-| `MAX_CONCURRENT_JOBS` | `2` | Parallel processing jobs |
-| `UPLOAD_INTERVAL_SECONDS` | `60` | Delay between auto-uploads |
-| `DEFAULT_PRIVACY_STATUS` | `private` | Upload privacy |
-| `DEFAULT_HASHTAGS` | `#shorts #gaming #shortsvideo` | Default hashtags |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | (required for upload) | Google OAuth credentials |
-| `GOOGLE_REDIRECT_URI` | `http://localhost:8000/api/upload/youtube/callback` | OAuth redirect |
-
----
-
-## Security
-
-- All input URLs validated (YouTube regex).
-- File types and sizes restricted server-side.
-- OAuth tokens encrypted at rest (Fernet); no passwords stored.
-- API secrets in `.env`, never in frontend.
-- No arbitrary server-side URL fetching (only yt-dlp on user-provided YouTube URLs).
-- Protected endpoints require a valid JWT bearer token.
+### Settings & Health
+- `GET /api/settings` / `PUT /api/settings` — Caption style (`caption_font`, `caption_font_size`, `caption_color`, `caption_position`), clip defaults, and Google OAuth credentials
+- `GET /health` — Database, FFmpeg/ffprobe, and storage readiness check
 
 ---
 
-## Performance
+## Testing, Linting & CI
 
-Built to be lightweight for an 8 GB RAM Windows laptop:
-- Background processing with configurable concurrency (`MAX_CONCURRENT_JOBS`).
-- FFmpeg stream processing (no full video loaded into memory).
-- SQLite (no separate database server).
-
----
-
-## Testing
-
-Backend:
+### Backend
 ```powershell
-cd backend
-py -m pytest
+$env:TESTING="true"
+$env:PYTHONPATH="backend"
+py -m ruff check --config backend/pyproject.toml backend/app
+py -m mypy --config-file backend/pyproject.toml backend/app
+py -m pytest backend/app/tests --cov=app.services --cov-report=term-missing --cov-fail-under=80 -v
 ```
 
-Frontend:
+### Frontend
 ```powershell
-cd frontend
-npm run build   # type-checks + production build
+npm --prefix frontend run lint
+npm --prefix frontend exec tsc -- --noEmit
+npm --prefix frontend test
+npm --prefix frontend run build
 ```
-
----
-
-## License
-
-MIT

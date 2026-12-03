@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Play,
   Download,
@@ -9,30 +10,49 @@ import {
   Clock,
   ExternalLink,
   Trash2,
+  Calendar,
+  Sparkles,
+  Sliders,
 } from "lucide-react";
-import { updateShort, deleteShort, downloadShort, type Short } from "@/lib/api";
+import {
+  updateClip,
+  deleteClip,
+  downloadClip,
+  getClipThumbnailUrl,
+  type Clip,
+} from "@/lib/api";
 import { errorToString } from "@/lib/error";
 import { formatDuration } from "@/lib/utils";
 import { useToast } from "@/hooks/useToast";
 
 interface ShortCardProps {
-  short: Short;
+  short: Clip;
+  selected?: boolean;
+  onToggleSelect?: (id: number) => void;
   onUpload?: () => void;
-  onPreview?: (short: Short) => void;
-  storageBase?: string;
+  onSchedule?: (clip: Clip) => void;
+  onPreview?: (clip: Clip) => void;
+  onChanged?: () => void;
 }
 
-export function ShortCard({ short, onUpload, onPreview }: ShortCardProps) {
+export function ShortCard({
+  short: clip,
+  selected = false,
+  onToggleSelect,
+  onUpload,
+  onSchedule,
+  onPreview,
+  onChanged,
+}: ShortCardProps) {
   const { toast } = useToast();
   const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(short.title || "");
-  const [description, setDescription] = useState(short.description || "");
-  const [hashtags, setHashtags] = useState(short.hashtags || "");
+  const [title, setTitle] = useState(clip.title || "");
+  const [description, setDescription] = useState(clip.description || "");
+  const [tags, setTags] = useState(clip.tags || "");
   const [saving, setSaving] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
-  const thumbnailUrl = short.thumbnail_url || `/api/shorts/${short.id}/thumbnail`;
-  const fileUrl = short.file_url || `/api/shorts/${short.id}/file`;
+  const thumbnailUrl = getClipThumbnailUrl(clip.id);
 
   const statusColor = (status: string) => {
     switch (status) {
@@ -42,6 +62,8 @@ export function ShortCard({ short, onUpload, onPreview }: ShortCardProps) {
         return "bg-red-500/10 text-red-400 border border-red-500/20";
       case "uploading":
         return "bg-amber-500/10 text-amber-400 border border-amber-500/20";
+      case "pending":
+        return "bg-blue-500/10 text-blue-400 border border-blue-400/20";
       default:
         return "bg-primary/10 text-primary border border-primary/20";
     }
@@ -51,10 +73,11 @@ export function ShortCard({ short, onUpload, onPreview }: ShortCardProps) {
     e.preventDefault();
     setSaving(true);
     try {
-      await updateShort(short.id, { title, description, hashtags });
+      await updateClip(clip.id, { title, description, tags });
       setEditing(false);
-      toast({ title: "Saved", type: "success" });
-    } catch (err: any) {
+      toast({ title: "Clip updated", type: "success" });
+      onChanged?.();
+    } catch (err) {
       toast({ title: "Save failed", description: errorToString(err), type: "error" });
     } finally {
       setSaving(false);
@@ -62,39 +85,31 @@ export function ShortCard({ short, onUpload, onPreview }: ShortCardProps) {
   };
 
   const handleDelete = async () => {
-    if (!window.confirm("Delete this Short?")) return;
+    if (!window.confirm("Delete this Short clip?")) return;
     try {
-      await deleteShort(short.id);
-      toast({ title: "Deleted", type: "success" });
-      onUpload?.();
-    } catch (err: any) {
-      toast({ title: "Delete failed", type: "error" });
-    }
-  };
-
-  const handlePreviewClick = () => {
-    if (onPreview) {
-      onPreview(short);
-    } else {
-      window.open(fileUrl, "_blank");
+      await deleteClip(clip.id);
+      toast({ title: "Clip deleted", type: "success" });
+      onChanged?.();
+    } catch (err) {
+      toast({ title: "Delete failed", description: errorToString(err), type: "error" });
     }
   };
 
   const handleDownload = async () => {
-    if (!short.file_path) return;
+    if (!clip.file_path) return;
     setDownloading(true);
     try {
-      const blob = await downloadShort(short.id);
+      const blob = await downloadClip(clip.id);
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `tobi-short-${String(short.part_number).padStart(3, "0")}.mp4`;
+      a.download = `tobi-short-part-${String(clip.part_number).padStart(2, "0")}.mp4`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       toast({ title: "Download started", type: "success" });
-    } catch (err: any) {
+    } catch (err) {
       toast({ title: "Download failed", description: errorToString(err), type: "error" });
     } finally {
       setDownloading(false);
@@ -102,199 +117,202 @@ export function ShortCard({ short, onUpload, onPreview }: ShortCardProps) {
   };
 
   return (
-    <div className="card rounded-3xl overflow-hidden flex flex-col border border-white/5 hover:border-primary/30 transition-all duration-300">
-      <div
-        className="relative h-64 overflow-hidden bg-white/5 cursor-pointer group"
-        onClick={handlePreviewClick}
-      >
-        {thumbnailUrl ? (
-          <img
-            src={thumbnailUrl}
-            alt={`Part ${short.part_number}`}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center text-secondary">
-            <Play className="w-8 h-8 opacity-50" />
-          </div>
-        )}
-        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-          <div className="w-12 h-12 rounded-full bg-primary/90 text-white flex items-center justify-center shadow-lg transform group-hover:scale-110 transition-transform">
-            <Play className="w-5 h-5 ml-0.5 fill-white" />
-          </div>
+    <div
+      className={`card rounded-3xl overflow-hidden p-0 flex flex-col transition-all ${selected ? "border-primary ring-1 ring-primary/50" : ""
+        }`}
+    >
+      {/* Vertical 9:16 Thumbnail */}
+      <div className="relative aspect-[9/16] max-h-72 w-full bg-black overflow-hidden group">
+        <img
+          src={thumbnailUrl}
+          alt={clip.title || `Part ${clip.part_number}`}
+          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+          onError={(e) => {
+            (e.currentTarget as HTMLImageElement).style.display = "none";
+          }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/40" />
+
+        {/* Top-left selection + part badge */}
+        <div className="absolute top-3 left-3 flex items-center gap-2">
+          {onToggleSelect && (
+            <input
+              type="checkbox"
+              checked={selected}
+              onChange={() => onToggleSelect(clip.id)}
+              className="w-4 h-4 rounded border-white/30 bg-black/70 text-primary focus:ring-primary cursor-pointer"
+              aria-label={`Select Part ${clip.part_number}`}
+            />
+          )}
+          <span className="px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md text-xs font-mono text-white border border-white/10">
+            Part {clip.part_number}
+          </span>
+          {clip.score > 0 && (
+            <span className="px-2 py-1 rounded-full bg-primary/20 backdrop-blur-md text-[11px] font-medium text-primary border border-primary/30 flex items-center gap-1">
+              <Sparkles className="w-3 h-3" /> {clip.score}
+            </span>
+          )}
         </div>
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur text-xs font-bold text-white border border-white/20">
-          Part {short.part_number}
+
+        {/* Top-right duration badge */}
+        <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md text-xs font-mono text-white border border-white/10">
+          {formatDuration(clip.duration_seconds)}
+        </span>
+
+        {/* Center Play overlay */}
+        <button
+          onClick={() => onPreview?.(clip)}
+          className="absolute inset-0 flex items-center justify-center opacity-85 group-hover:opacity-100 transition-opacity"
+          aria-label="Preview Short"
+        >
+          <span className="w-12 h-12 rounded-full bg-primary/90 hover:bg-primary flex items-center justify-center text-white shadow-xl transition-transform group-hover:scale-110">
+            <Play className="w-5 h-5 fill-white ml-0.5" />
+          </span>
+        </button>
+
+        {/* Bottom status pill */}
+        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${statusColor(clip.status)}`}>
+            {clip.status === "uploaded" && <CheckCircle className="w-3 h-3" />}
+            {clip.status === "failed" && <AlertCircle className="w-3 h-3" />}
+            {(clip.status === "uploading" || clip.status === "pending") && <Clock className="w-3 h-3" />}
+            {clip.status.charAt(0).toUpperCase() + clip.status.slice(1)}
+          </span>
+
+          {clip.youtube_url && (
+            <a
+              href={clip.youtube_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-medium hover:bg-emerald-500/30 flex items-center gap-1 border border-emerald-400/20"
+            >
+              YouTube <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
         </div>
-        <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur text-xs font-bold text-white border border-white/20">
-          <Clock className="w-3 h-3" /> {formatDuration(short.duration_seconds)}
-        </div>
-        {short.status === "failed" && (
-          <div
-            className="absolute top-3 right-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/20 backdrop-blur text-xs font-bold text-red-400 border border-red-500/40"
-            title={short.error_message || "Upload failed"}
-          >
-            <AlertCircle className="w-3 h-3" /> Failed
-          </div>
-        )}
-        {short.youtube_video_id && (
-          <div className="absolute bottom-3 left-3 z-10 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 backdrop-blur text-xs font-bold text-emerald-400 border border-emerald-500/40">
-            <CheckCircle className="w-3 h-3" /> Uploaded
-          </div>
-        )}
       </div>
 
-      <div className="p-5 flex-1 flex flex-col">
-        <div className="flex items-start justify-between gap-3 mb-3">
-          <div className="flex-1">
-            <p className="text-xs font-mono text-secondary mb-1">9:16 Short • Part {short.part_number}</p>
-            {editing ? (
-              <form onSubmit={handleSave} className="space-y-3">
-                <input
-                  className="input text-sm font-semibold"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="Short Title"
-                  autoFocus
-                />
-                <textarea
-                  className="input text-sm min-h-[70px]"
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Short Description"
-                />
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    className="input text-sm flex-1"
-                    value={hashtags}
-                    onChange={(e) => setHashtags(e.target.value)}
-                    placeholder="#shorts #gaming"
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      type="submit"
-                      disabled={saving}
-                      className="btn-primary px-4 py-2 text-sm"
-                    >
-                      {saving ? "…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTitle(short.title || "");
-                        setDescription(short.description || "");
-                        setHashtags(short.hashtags || "");
-                        setEditing(false);
-                      }}
-                      className="btn-ghost text-sm px-3 py-2"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </form>
-            ) : (
-              <div className="space-y-1">
-                <h4 className="font-semibold text-text text-balance line-clamp-2">{short.title || "Untitled Short"}</h4>
-                {short.description && (
-                  <p className="text-xs text-secondary line-clamp-2">{short.description}</p>
-                )}
-                {short.hashtags && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {short.hashtags.split(" ").filter(Boolean).map((tag) => (
-                      <span key={tag} className="tag text-xs">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
+      {/* Card Body */}
+      <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
+        {editing ? (
+          <form onSubmit={handleSave} className="space-y-3">
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="input text-sm py-2"
+              placeholder="Clip title"
+              maxLength={100}
+              required
+            />
+            <textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              className="input text-xs py-2 min-h-[70px]"
+              placeholder="Description"
+            />
+            <input
+              type="text"
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+              className="input text-xs py-2"
+              placeholder="#shorts #gaming"
+            />
+            <div className="flex gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="px-3 py-1.5 rounded-lg text-xs text-secondary hover:text-white bg-white/5"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="btn-primary py-1.5 px-3 text-xs"
+              >
+                {saving ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-2">
+            <h4 className="font-semibold text-text line-clamp-2 leading-snug">
+              {clip.title || `Short Part ${clip.part_number}`}
+            </h4>
+            {clip.reason && (
+              <p className="text-[11px] text-primary/90 line-clamp-1">{clip.reason}</p>
+            )}
+            <p className="text-xs text-secondary line-clamp-2">
+              {clip.description || "No description yet."}
+            </p>
+            {clip.tags && (
+              <p className="text-[11px] text-secondary/70 truncate font-mono">{clip.tags}</p>
+            )}
+            {clip.error_message && (
+              <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg p-2">
+                {clip.error_message}
+              </p>
             )}
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+        )}
+
+        {/* Action Footer */}
+        <div className="pt-3 border-t border-white/5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
             <button
-              onClick={() => setEditing((e) => !e)}
-              className="p-2 rounded-xl text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
-              title="Edit Title & Description"
+              onClick={() => setEditing((v) => !v)}
+              className="p-2 rounded-lg text-secondary hover:text-white hover:bg-white/5"
+              title="Quick edit"
             >
               <Edit className="w-4 h-4" />
             </button>
-            <button
-              onClick={handlePreviewClick}
-              className="p-2 rounded-xl text-primary hover:text-red-400 hover:bg-primary/10 transition-colors"
-              title="Preview 9:16 Video"
+            <Link
+              to={`/clips/${clip.id}`}
+              className="p-2 rounded-lg text-secondary hover:text-primary hover:bg-primary/10"
+              title="Open Clip Editor (Trim & AI)"
             >
-              <Play className="w-4 h-4" />
-            </button>
+              <Sliders className="w-4 h-4" />
+            </Link>
             <button
               onClick={handleDownload}
-              className="p-2 rounded-xl text-secondary hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
-              title="Download Short MP4"
+              disabled={downloading}
+              className="p-2 rounded-lg text-secondary hover:text-white hover:bg-white/5"
+              title="Download MP4"
             >
               <Download className="w-4 h-4" />
             </button>
-            {short.youtube_video_id && short.youtube_url && (
-              <a
-                href={short.youtube_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-xl text-secondary hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors"
-                title="View on YouTube"
-              >
-                <ExternalLink className="w-4 h-4" />
-              </a>
-            )}
             <button
               onClick={handleDelete}
-              className="p-2 rounded-xl text-white/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-              title="Delete Short"
+              className="p-2 rounded-lg text-secondary hover:text-red-400 hover:bg-red-500/10"
+              title="Delete clip"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           </div>
-        </div>
 
-        {short.error_message && (
-          <div className="mt-2 p-2 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-400">
-            <span className="font-semibold">Error:</span> {short.error_message}
-          </div>
-        )}
-
-        <div className="mt-auto pt-4 border-t border-white/5 flex items-center justify-between">
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium ${statusColor(short.status)}`}
-          >
-            {short.status.charAt(0).toUpperCase() + short.status.slice(1)}
-          </span>
-          {short.status !== "uploaded" && onUpload && (
-            <button
-              onClick={onUpload}
-              className="text-xs font-semibold text-primary hover:text-red-400 flex items-center gap-1.5 transition-colors"
-            >
-              Upload to YouTube <Share2 className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {(short.status === "generated" || short.status === "uploaded") && short.file_path && (
-            <button
-              onClick={handleDownload}
-              disabled={downloading}
-              className={`text-xs font-semibold text-primary hover:text-red-400 flex items-center gap-1.5 transition-colors ${
-                downloading ? "opacity-70 cursor-not-allowed" : ""
-              }`}
-            >
-              {downloading ? "Downloading…" : "Download MP4"}
-              <Download className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {short.status === "uploaded" && short.youtube_url && (
-            <a
-              href={short.youtube_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-emerald-400 hover:underline flex items-center gap-1"
-            >
-              Live on YouTube <ExternalLink className="w-3 h-3" />
-            </a>
+          {!clip.youtube_video_id && (
+            <div className="flex items-center gap-1.5">
+              {onSchedule && (
+                <button
+                  onClick={() => onSchedule(clip)}
+                  className="px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-secondary hover:text-white border border-white/10 flex items-center gap-1"
+                  title="Schedule upload"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {onUpload && (
+                <button
+                  onClick={onUpload}
+                  disabled={clip.status === "uploading"}
+                  className="btn-primary py-1.5 px-3 text-xs flex items-center gap-1.5"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  {clip.status === "uploading" ? "Uploading…" : "Upload"}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

@@ -2,11 +2,15 @@ import { useState, useEffect } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useLocation, Outlet } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { ToastProvider } from "@/hooks/useToast";
 import { LoginPage } from "@/pages/LoginPage";
 import { RegisterPage } from "@/pages/RegisterPage";
 import { DashboardPage } from "@/pages/DashboardPage";
-import { ImportPage } from "@/pages/ImportPage";
-import { ShortsPage } from "@/pages/ShortsPage";
+import { NewProjectPage } from "@/pages/NewProjectPage";
+import { ProjectDetailPage } from "@/pages/ProjectDetailPage";
+import { ClipEditorPage } from "@/pages/ClipEditorPage";
+import { ClipsPage } from "@/pages/ClipsPage";
+import { ScheduleCalendarPage } from "@/pages/ScheduleCalendarPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { isAuthenticated, getMe } from "@/lib/api";
 
@@ -64,22 +68,29 @@ function ProtectedRoute() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
-          <Route element={<Layout />}>
-            <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route element={<ProtectedRoute />}>
-              <Route path="dashboard" element={<DashboardPage />} />
-              <Route path="import" element={<ImportPage />} />
-              <Route path="shorts" element={<ShortsPage />} />
-              <Route path="settings" element={<SettingsPage />} />
+      <ToastProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route element={<Layout />}>
+              <Route index element={<Navigate to="/dashboard" replace />} />
+              <Route element={<ProtectedRoute />}>
+                <Route path="dashboard" element={<DashboardPage />} />
+                <Route path="projects/new" element={<NewProjectPage />} />
+                <Route path="import" element={<NewProjectPage />} />
+                <Route path="projects/:id" element={<ProjectDetailPage />} />
+                <Route path="clips" element={<ClipsPage />} />
+                <Route path="shorts" element={<ClipsPage />} />
+                <Route path="clips/:id" element={<ClipEditorPage />} />
+                <Route path="schedule" element={<ScheduleCalendarPage />} />
+                <Route path="settings" element={<SettingsPage />} />
+              </Route>
             </Route>
-          </Route>
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
-      </BrowserRouter>
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </ToastProvider>
     </ErrorBoundary>
   );
 }

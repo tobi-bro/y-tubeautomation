@@ -1,12 +1,12 @@
-"""YouTube OAuth 2.0 + Data API v3 upload service.
+"""YouTube OAuth 2.0 + Data API v3 upload service (Phase 4).
 
 Handles:
 - Building the Google OAuth authorization URL
 - Exchanging authorization codes for access/refresh tokens
-- Refreshing expired access tokens
-- Resumable video uploads to YouTube
-- Progress tracking, retry on quota/network errors
-- Duplicate upload prevention via stored YouTube video IDs
+- Refreshing expired access tokens (auto-refresh)
+- Resumable video uploads to YouTube with retry
+- Quota error detection and graceful handling
+- Scheduled uploads via publishAt
 
 OAuth tokens are encrypted at rest using Fernet symmetric encryption keyed
 from the application SECRET_KEY. Google passwords are never stored.
@@ -14,13 +14,13 @@ from the application SECRET_KEY. Google passwords are never stored.
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
@@ -28,12 +28,15 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
-from app.core.config import settings
-from app.core.security import encrypt_token, decrypt_token
+from app.core.config import get_youtube_scopes_list, settings
 
 
 class YouTubeError(RuntimeError):
     pass
+
+
+class QuotaExceededError(YouTubeError):
+    """YouTube API daily quota exhausted."""
 
 
 class NotAuthenticatedError(YouTubeError):
@@ -56,11 +59,12 @@ class YouTubeUploader:
         client_id: Optional[str] = None,
         client_secret: Optional[str] = None,
         redirect_uri: Optional[str] = None,
+        scopes: Optional[list[str]] = None,
     ) -> None:
         self.client_id = (client_id or settings.google_client_id or "").strip()
         self.client_secret = (client_secret or settings.google_client_secret or "").strip()
         self.redirect_uri = (redirect_uri or settings.google_redirect_uri or "").strip()
-        self.scopes = settings.get_youtube_scopes_list()
+        self.scopes = scopes or get_youtube_scopes_list()
 
     # ------------------------------------------------------------------ #
     # OAuth authorization URL
@@ -140,9 +144,15 @@ class YouTubeUploader:
         )
 
     def refresh_if_needed(self, creds: Credentials) -> Credentials:
+        """Auto-refresh expired access tokens using the stored refresh token."""
         if not creds.valid:
             if creds.expired and creds.refresh_token:
-                creds.refresh(GoogleRequest())
+                try:
+                    creds.refresh(GoogleRequest())
+                except RefreshError as exc:
+                    raise NotAuthenticatedError(
+                        "YouTube refresh token expired or revoked. Re-connect your channel."
+                    ) from exc
             else:
                 raise NotAuthenticatedError(
                     "YouTube session expired or invalid. Re-connect your channel."
@@ -161,7 +171,7 @@ class YouTubeUploader:
         )
 
     def get_channel(self, creds: Credentials) -> Dict:
-        """Return the authenticated user's channel info."""
+        """Return the authenticated user's channel info (includes subscriber count)."""
         youtube = self._build_client(creds)
         request = youtube.channels().list(part="snippet,statistics", mine=True)
         response = request.execute()
@@ -170,13 +180,14 @@ class YouTubeUploader:
             raise YouTubeError("No YouTube channel found for the authorized account.")
         item = items[0]
         snippet = item.get("snippet", {})
+        statistics = item.get("statistics", {})
         return {
             "channel_id": item.get("id"),
             "channel_title": snippet.get("title"),
             "channel_thumbnail": snippet.get("thumbnails", {})
             .get("medium", {})
             .get("url"),
-            "subscriber_count": item.get("statistics", {}).get("subscriberCount"),
+            "subscriber_count": statistics.get("subscriberCount"),
         }
 
     # ------------------------------------------------------------------ #
@@ -194,8 +205,9 @@ class YouTubeUploader:
     ) -> Dict:
         """Upload a single Short via resumable upload.
 
-        Returns a dict with youtube_video_id and youtube_url.
-        Retries on retriable quota/network errors.
+        Supports scheduled publishing via ``scheduled_at`` (publishAt).
+        Retries on retriable quota/network errors; raises QuotaExceededError
+        when the daily quota is exhausted.
         """
         if not os.path.exists(file_path):
             raise YouTubeError(f"Video file not found: {file_path}")
@@ -205,7 +217,7 @@ class YouTubeUploader:
 
         full_title = self._finalize_title(title, hashtags)
 
-        body = {
+        body: Dict[str, Any] = {
             "snippet": {
                 "title": full_title,
                 "description": description,
@@ -218,8 +230,8 @@ class YouTubeUploader:
             },
         }
         if scheduled_at:
-            body["status"]["publishAt"] = scheduled_at.astimezone(timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%S.%fZ"
+            body["status"]["publishAt"] = (
+                scheduled_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             )
             body["status"]["privacyStatus"] = "private"
 
@@ -230,9 +242,20 @@ class YouTubeUploader:
             mimetype="video/mp4",
         )
 
-        request = youtube.videos().insert(part="snippet,status", body=body, media=media)
+        try:
+            request = youtube.videos().insert(
+                part="snippet,status",
+                body=body,
+                media_body=media,
+            )
+            response = self._resumable_upload(request)
+        finally:
+            if media.has_stream() and media.stream() is not None:
+                try:
+                    media.stream().close()
+                except Exception:
+                    pass
 
-        response = self._resumable_upload(request)
         video_id = response.get("id")
         return {
             "youtube_video_id": video_id,
@@ -245,16 +268,15 @@ class YouTubeUploader:
     @staticmethod
     def _finalize_title(title: str, hashtags: str) -> str:
         title = title.strip()
-        # YouTube Shorts titles benefit from #shorts hashtag in title/description.
         hashtag_str = hashtags.strip()
-        if hashtag_str and "#shorts" not in title:
+        if hashtag_str and "#shorts" not in title.lower():
             title = f"{title} {hashtag_str}".strip()
         return title[:100]
 
     @staticmethod
     def _parse_tags(hashtags: str) -> list[str]:
         tags = [t.strip() for t in hashtags.replace(",", " ").split() if t.strip()]
-        return tags[:15]  # YouTube allows max 500 chars / reasonable limit
+        return tags[:15]
 
     def _resumable_upload(self, request, max_retries: int = 5) -> Dict:
         retriable_statuses = {500, 502, 503, 504}
@@ -268,21 +290,25 @@ class YouTubeUploader:
                         return response
                     raise YouTubeError(f"Upload failed: unexpected response {response}")
             except HttpError as exc:
-                if exc.resp.status in retriable_statuses and retry < max_retries:
+                reason = exc._get_reason()
+                status_code = exc.resp.status
+                # Quota exceeded is non-retriable (daily limit).
+                if status_code == 403 and ("quotaExceeded" in str(exc) or "quota" in reason.lower()):
+                    raise QuotaExceededError(
+                        "YouTube API daily quota exceeded (10,000 units/day). "
+                        "A Short upload costs ~1,600 units. Quota resets at midnight "
+                        "Pacific Time."
+                    )
+                if status_code in retriable_statuses and retry < max_retries:
                     retry += 1
                     self._sleep_with_backoff(retry)
                     continue
-                reason = exc._get_reason()
-                if "quotaExceeded" in str(exc) or exc.resp.status == 403:
-                    raise YouTubeError(
-                        "YouTube API quota exceeded (10,000 units/day limit). Video upload costs 1,600 units. "
-                        "Your quota will reset at midnight Pacific Time."
-                    )
-                if exc.resp.status == 401:
+                if status_code == 401:
                     raise NotAuthenticatedError(
-                        "YouTube authorization expired or revoked. Please reconnect your YouTube channel in Settings."
+                        "YouTube authorization expired or revoked. "
+                        "Please reconnect your YouTube channel in Settings."
                     )
-                raise YouTubeError(f"YouTube API error (HTTP {exc.resp.status}): {reason}")
+                raise YouTubeError(f"YouTube API error (HTTP {status_code}): {reason}")
             except retriable_errors as exc:
                 if retry < max_retries:
                     retry += 1

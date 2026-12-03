@@ -182,7 +182,8 @@ def import_upload(
     # Probe duration via ffprobe
     duration_seconds = None
     try:
-        import subprocess, json
+        import subprocess
+        import json
 
         result = subprocess.run(
             [
